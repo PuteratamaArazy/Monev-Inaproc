@@ -731,7 +731,7 @@
     // STATE & CONFIGURATION
     // =========================================================================
     const DEFAULT_SPREADSHEET_ID = '1AcH0AZognOZaPsGThOzpKmwt9ZfQ7tPyFnmUAPnDYPU';
-    const DEFAULT_APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbw-vc1R4uZQlLMeBfrXlIplIBLn-z-ETBwV5LImrTKUG43V6EtXbYQMdKUiBVyIPhGf/exec';
+    const DEFAULT_APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxiZ3wpJ3n0Pjdr9wl397gHorta-P76z6z7rHIbh8m8qKEqK1VJpNN1eGYb8ACodbH_/exec';
     const DEFAULT_SHEETS = ["V6'2026", "V6", "V5", "RSUP Persahabatan"];
     const IGNORED_SHEETS = new Set(["Cek", "cek"]);
 
@@ -825,7 +825,7 @@ function doGet(e) {
     const sheets = ss.getSheets()
       .map(s => s.getName())
       .filter(name => !MONEV_IGNORED_SHEETS.includes(name));
-    return jsonResponse({ ok: true, version: 3, sheets });
+    return jsonResponse({ ok: true, version: 4, hasSheetsApi: typeof Sheets !== 'undefined', sheets });
   }
 
   if (action === 'getData') {
@@ -959,17 +959,22 @@ function testDrivePermission() {
 
 function writeSmartLinkCell_(range, url) {
   let label = url;
+  let chipUri = url;
   let warning = '';
   const driveMatch = url.match(/\/d\/([a-zA-Z0-9_-]{15,})/) || url.match(/[?&]id=([a-zA-Z0-9_-]{15,})/);
   if (driveMatch) {
+    chipUri = 'https://drive.google.com/file/d/' + driveMatch[1] + '/view';
     try {
       const file = DriveApp.getFileById(driveMatch[1]);
-      if (file) label = file.getName();
+      if (file) {
+        label = file.getName();
+        if (file.getUrl()) chipUri = file.getUrl();
+      }
     } catch (err) {
       warning = err.message || 'Gagal membaca nama file Drive';
     }
 
-    // Coba buat Smart Chip asli (pil abu-abu berikon PDF) via Google Sheets API Advanced Service
+    // Buat Smart Chip asli (pil abu-abu berikon PDF) via Google Sheets API Advanced Service
     if (typeof Sheets !== 'undefined') {
       try {
         const sheet = range.getSheet();
@@ -983,7 +988,7 @@ function writeSmartLinkCell_(range, url) {
                   userEnteredValue: { stringValue: '@' },
                   chipRuns: [{
                     startIndex: 0,
-                    chip: { richLinkProperties: { uri: url } }
+                    chip: { richLinkProperties: { uri: chipUri } }
                   }]
                 }]
               }],
@@ -998,18 +1003,20 @@ function writeSmartLinkCell_(range, url) {
             }
           }]
         }, MONEV_SPREADSHEET_ID);
-        return { label, warning };
+        return { label, warning, chipCreated: true };
       } catch (chipErr) {
         warning = (warning ? warning + '; ' : '') + 'Chip API: ' + (chipErr.message || chipErr);
       }
+    } else {
+      warning = (warning ? warning + '; ' : '') + 'Layanan Google Sheets API (Sheets) belum aktif pada deployment ini';
     }
   }
   const richText = SpreadsheetApp.newRichTextValue()
     .setText(label)
-    .setLinkUrl(url)
+    .setLinkUrl(chipUri)
     .build();
   range.setRichTextValue(richText);
-  return { label, warning };
+  return { label, warning, chipCreated: false };
 }
 
 function jsonResponse(obj) {
@@ -2045,7 +2052,7 @@ function jsonResponse(obj) {
           const res = await fetch(`${state.appsScriptUrl}?action=listSheets`, { method: 'GET', mode: 'cors', redirect: 'follow' });
           const json = await parseGasResponse(res);
           if (json.ok) {
-            results.push(`✓ Apps Script Web App (v${json.version || '?'}): Terhubung! Sheet terdeteksi: ${(json.sheets || []).join(', ')}`);
+            results.push(`✓ Apps Script Web App (v${json.version || '?'}): Terhubung! Sheets API (Smart Chip): ${json.hasSheetsApi ? 'Aktif ✓' : 'Belum aktif ✗'} | Sheet: ${(json.sheets || []).join(', ')}`);
           } else {
             results.push('✗ Apps Script merespons error: ' + (json.error || 'Unknown'));
             gasFailed = true;
