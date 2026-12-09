@@ -869,10 +869,17 @@ function doPost(e) {
       const headerInfo = findHeaderMap_(sheet);
       const map = payload.rowMap;
       let updatedCols = 0;
+      const docLinkCols = new Set(['BAST', 'PDF', 'PNBP', 'INVOICE']);
       Object.keys(map).forEach(key => {
         const colIdx = resolveHeaderCol_(headerInfo, key);
         if (colIdx > 0) {
-          sheet.getRange(rowIdx, colIdx).setValue(map[key]);
+          const val = map[key];
+          const range = sheet.getRange(rowIdx, colIdx);
+          if (docLinkCols.has(key.toUpperCase()) && typeof val === 'string' && /^https?:\/\//i.test(val.trim())) {
+            writeSmartLinkCell_(range, val.trim());
+          } else {
+            range.setValue(val);
+          }
           updatedCols++;
         }
       });
@@ -933,6 +940,22 @@ function resolveHeaderCol_(headerMap, key) {
   const m = k.match(/^JUMLAH TERFAKTUR (\d+)$/);
   if (m && headerMap['JUMLAH FAKTUR ' + m[1]]) return headerMap['JUMLAH FAKTUR ' + m[1]];
   return 0;
+}
+
+function writeSmartLinkCell_(range, url) {
+  let label = url;
+  const driveMatch = url.match(/\/d\/([a-zA-Z0-9_-]{15,})/) || url.match(/[?&]id=([a-zA-Z0-9_-]{15,})/);
+  if (driveMatch) {
+    try {
+      const file = DriveApp.getFileById(driveMatch[1]);
+      if (file) label = file.getName();
+    } catch (err) {}
+  }
+  const richText = SpreadsheetApp.newRichTextValue()
+    .setText(label)
+    .setLinkUrl(url)
+    .build();
+  range.setRichTextValue(richText);
 }
 
 function jsonResponse(obj) {
