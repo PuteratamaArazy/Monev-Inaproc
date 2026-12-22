@@ -837,8 +837,27 @@ function doGet(e) {
 
 function doPost(e) {
   try {
-    const payload = JSON.parse(e.postData.contents);
+    const payload = JSON.parse(e.postData.contents || '{}');
     const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+
+    // Buat tab baru di spreadsheet yang sama. Salin header dan format dari sheet aktif.
+    if (payload.action === 'createSheet') {
+      const name = String(payload.name || '').trim();
+      if (!name) return jsonResponse({ ok: false, error: 'Nama sheet wajib diisi.' });
+      if (name.length > 100 || /[\[\]:*?\\/]/.test(name)) {
+        return jsonResponse({ ok: false, error: 'Nama sheet mengandung karakter yang tidak diizinkan atau terlalu panjang.' });
+      }
+      if (ss.getSheetByName(name)) return jsonResponse({ ok: false, error: 'Sheet "' + name + '" sudah ada.' });
+      const source = ss.getSheetByName(payload.templateSheet || "V6'2026");
+      if (!source) return jsonResponse({ ok: false, error: 'Sheet acuan tidak ditemukan.' });
+      const created = ss.insertSheet(name);
+      const lastCol = Math.max(source.getLastColumn(), 1);
+      source.getRange(1, 1, 1, lastCol).copyTo(created.getRange(1, 1, 1, lastCol), {contentsOnly: false});
+      for (let c = 1; c <= lastCol; c++) created.setColumnWidth(c, source.getColumnWidth(c));
+      created.setFrozenRows(source.getFrozenRows());
+      return jsonResponse({ ok: true, sheet: name, message: 'Sheet "' + name + '" berhasil dibuat.' });
+    }
+
     const sheet = ss.getSheetByName(payload.sheet || "V6'2026");
     if (!sheet) return jsonResponse({ ok: false, error: 'Sheet tidak ditemukan' });
 
@@ -2397,16 +2416,39 @@ function jsonResponse(obj) {
       const closeAdd = () => { addModal.classList.add('hidden'); addModal.classList.remove('flex'); };
       document.getElementById('closeAddSheetBtn').addEventListener('click', closeAdd);
       document.getElementById('cancelAddSheetBtn').addEventListener('click', closeAdd);
-      document.getElementById('confirmAddSheetBtn').addEventListener('click', () => {
-        const val = document.getElementById('newSheetNameInput').value.trim();
-        if (!val) return;
-        if (!state.sheets.includes(val)) state.sheets.unshift(val);
-        state.activeSheet = val;
-        saveSettings();
-        renderSheetSelector();
-        closeAdd();
-        document.getElementById('newSheetNameInput').value = '';
-        syncDatabase(false);
+      document.getElementById('confirmAddSheetBtn').addEventListener('click', async () => {
+        const input = document.getElementById('newSheetNameInput');
+        const val = input.value.trim();
+        if (!val) { showToast('Masukkan nama sheet terlebih dahulu.', 'error'); return; }
+        if (!state.appsScriptUrl || !state.appsScriptUrl.startsWith('https://')) {
+          showToast('Apps Script belum dikonfigurasi. Pembuatan sheet membutuhkan Apps Script.', 'error'); return;
+        }
+        if (state.sheets.includes(val)) { showToast('Nama sheet tersebut sudah terdaftar.', 'error'); return; }
+        const btn = document.getElementById('confirmAddSheetBtn');
+        btn.disabled = true; btn.textContent = 'Membuat...';
+        try {
+          const res = await fetch(state.appsScriptUrl, {
+            method: 'POST',
+            body: JSON.stringify({ action: 'createSheet', name: val, templateSheet: state.activeSheet })
+          });
+          const raw = await res.text();
+          let result;
+          try { result = JSON.parse(raw); }
+          catch (_) { throw new Error('Respons Apps Script bukan JSON. Pastikan akses Web App = Anyone dan deployment sudah diperbarui.'); }
+          if (!res.ok || !result.ok) throw new Error(result.error || `HTTP ${res.status}`);
+          state.sheets.unshift(val);
+          state.activeSheet = val;
+          saveSettings();
+          renderSheetSelector();
+          closeAdd(); input.value = '';
+          showToast(result.message || 'Sheet baru berhasil dibuat di Google Spreadsheet.', 'success');
+          await syncDatabase(false);
+        } catch (err) {
+          console.error('Create sheet failed:', err);
+          showToast('Gagal membuat sheet: ' + err.message + '. Pastikan kode Apps Script terbaru sudah ditempel dan di-deploy sebagai versi baru.', 'error');
+        } finally {
+          btn.disabled = false; btn.textContent = 'Tambahkan & Buka';
+        }
       });
 
       // Sync & auto-refresh
