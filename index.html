@@ -966,7 +966,8 @@ function jsonResponse(obj) {
       activeView: 'dashboard',
       autoRefreshTimer: null,
       charts: { trend: null, status: null },
-      lastCekResults: []
+      lastCekResults: [],
+      columnFilters: {}
     };
 
     // =========================================================================
@@ -1494,6 +1495,69 @@ function jsonResponse(obj) {
     // =========================================================================
     // TABLE FILTERING & PAGINATION
     // =========================================================================
+    // Excel-like per-column value filters (multi-select checklist)
+    function getColumnFilterValue(r, key) {
+      const s = v => String(v ?? '').trim() || '(Kosong)';
+      if (key === '__compact_order') return s(`${r.NoPesanan || ''} ${r.TANGGAL_ID_PAKET || ''}`);
+      if (key === '__compact_satker') return s(`${r.SATUAN_KERJA || ''} ${r.Sales || ''}`);
+      if (key === '__compact_product') return s(`${r.NAMA_PRODUK || ''} ${r.NAMA_PENYEDIA || ''}`);
+      if (key === '__compact_qty') return s(`${r.TOTAL_PEMENUHAN ?? 0} / ${r.KUANTITAS ?? 0} (Sisa ${r.SELISIH_PEMENUHAN ?? 0})`);
+      if (key === '__compact_value') return s(r.TOTAL_HARGA_PPN || r.TOTAL_HARGA);
+      if (key.startsWith('faktur_')) {
+        const [, type, n] = key.match(/^faktur_(no|tgl|qty)_(\d+)$/) || [];
+        const f = (r.fakturs || []).find(x => Number(x.idx) === Number(n));
+        return s(type === 'no' ? f?.no : type === 'tgl' ? f?.tgl : f?.qty);
+      }
+      return s(r[key]);
+    }
+
+    function filterHeader(label, key, cls='px-3 py-3') {
+      const active = Array.isArray(state.columnFilters?.[key]);
+      return `<th class="${cls}"><div class="inline-flex items-center gap-1">${escapeHtml(label)}<button type="button" class="column-filter-btn inline-flex items-center justify-center rounded p-1 hover:bg-slate-200 ${active ? 'text-indigo-700 bg-indigo-50' : 'text-slate-400'}" data-filter-key="${escapeHtml(key)}" title="Filter ${escapeHtml(label)}"><i data-lucide="${active ? 'filter' : 'chevron-down'}" class="w-3 h-3"></i></button></div></th>`;
+    }
+
+    function closeColumnFilter() {
+      document.getElementById('excelColumnFilter')?.remove();
+    }
+
+    function openColumnFilter(key, anchor) {
+      closeColumnFilter();
+      const values = [...new Set(state.rows.map(r => getColumnFilterValue(r, key)))].sort((a,b)=>a.localeCompare(b,'id',{numeric:true}));
+      const selected = state.columnFilters[key] ? new Set(state.columnFilters[key]) : new Set(values);
+      const rect = anchor.getBoundingClientRect();
+      const panel = document.createElement('div');
+      panel.id = 'excelColumnFilter';
+      panel.className = 'fixed z-[9999] w-72 max-w-[calc(100vw-24px)] bg-white border border-slate-200 rounded-xl shadow-2xl p-3 text-xs';
+      panel.style.top = `${Math.min(rect.bottom + 6, window.innerHeight - 360)}px`;
+      panel.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - 300))}px`;
+      panel.innerHTML = `<div class="font-bold text-slate-800 mb-2">Filter: ${escapeHtml(key.startsWith('__') ? 'Kolom' : key)}</div>
+        <input id="excelFilterSearch" class="w-full border border-slate-200 rounded-lg px-2.5 py-2 mb-2 outline-none focus:ring-2 focus:ring-indigo-300" placeholder="Cari nilai...">
+        <div class="flex gap-2 mb-2"><button id="excelSelectAll" class="text-indigo-600 font-semibold">Pilih semua</button><button id="excelClearAll" class="text-rose-600 font-semibold">Hapus pilihan</button></div>
+        <div id="excelFilterValues" class="max-h-56 overflow-y-auto border-y border-slate-100 py-1 space-y-1"></div>
+        <div class="flex justify-between items-center pt-2"><span id="excelFilterCount" class="text-slate-400"></span><button id="excelFilterDone" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold">Selesai</button></div>`;
+      document.body.appendChild(panel);
+      const list = panel.querySelector('#excelFilterValues');
+      const renderValues = () => {
+        const q = panel.querySelector('#excelFilterSearch').value.toLowerCase();
+        const shown = values.filter(v => v.toLowerCase().includes(q));
+        list.innerHTML = shown.map((v,i) => `<label class="flex items-start gap-2 px-1.5 py-1 hover:bg-slate-50 rounded cursor-pointer"><input type="checkbox" class="excel-filter-check mt-0.5" value="${escapeHtml(v)}" ${selected.has(v)?'checked':''}><span class="break-words">${escapeHtml(v)}</span></label>`).join('') || '<div class="p-2 text-slate-400">Tidak ada nilai</div>';
+        panel.querySelector('#excelFilterCount').textContent = `${selected.size} dipilih`;
+      };
+      renderValues();
+      panel.querySelector('#excelFilterSearch').addEventListener('input', renderValues);
+      list.addEventListener('change', e => {
+        if (!e.target.matches('.excel-filter-check')) return;
+        e.target.checked ? selected.add(e.target.value) : selected.delete(e.target.value);
+        panel.querySelector('#excelFilterCount').textContent = `${selected.size} dipilih`;
+        state.columnFilters[key] = selected.size === values.length ? null : [...selected];
+        applyFilters();
+      });
+      panel.querySelector('#excelSelectAll').addEventListener('click', () => { values.forEach(v=>selected.add(v)); state.columnFilters[key]=null; renderValues(); applyFilters(); });
+      panel.querySelector('#excelClearAll').addEventListener('click', () => { selected.clear(); state.columnFilters[key]=[]; renderValues(); applyFilters(); });
+      panel.querySelector('#excelFilterDone').addEventListener('click', closeColumnFilter);
+      panel.addEventListener('click', e => e.stopPropagation());
+    }
+
     function applyFilters() {
       const q = document.getElementById('searchInput').value.trim().toLowerCase();
       const fFulfill = document.getElementById('filterFulfillment').value;
@@ -1514,6 +1578,11 @@ function jsonResponse(obj) {
         if (fPay === 'Belum' && isPaid) return false;
 
         if (fSales !== 'all' && r.Sales !== fSales) return false;
+        for (const [key, allowed] of Object.entries(state.columnFilters || {})) {
+          if (!Array.isArray(allowed)) continue;
+          const value = getColumnFilterValue(r, key);
+          if (!allowed.includes(value)) return false;
+        }
         return true;
       });
 
@@ -1551,7 +1620,8 @@ function jsonResponse(obj) {
           'Status Pembayaran', 'Nominal', 'Metode Pembayaran',
           'Invoice', 'Code Invoice', 'BAST', 'PDF', 'PNBP'
         ];
-        thead.innerHTML = `<tr class="bg-slate-50/90 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500 whitespace-nowrap">${fullCols.map(c => `<th class="px-3 py-3">${escapeHtml(c)}</th>`).join('')}</tr>`;
+        const fullKeys = ['__aksi','CABANG','NoPesanan','SATUAN_KERJA','CUSTOMER_CODE','Sales','NAMA_PENYEDIA','TANGGAL_ID_PAKET','NAMA_PRODUK','MATERIAL_CODE','KUANTITAS','HNA','TOTAL_HARGA','TOTAL_HARGA_PPN','No_STO_PO','Tanggal_pemenuhan','Deadline', ...Array.from({length:10},(_,i)=>[`faktur_no_${i+1}`,`faktur_tgl_${i+1}`,`faktur_qty_${i+1}`]).flat(), 'TOTAL_PEMENUHAN','SELISIH_PEMENUHAN','TOTAL_VALUE','Status_Pembayaran','Nominal','Metode_Pembayaran','Invoice','Code_Invoice','BAST','PDF','PNBP'];
+        thead.innerHTML = `<tr class="bg-slate-50/90 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500 whitespace-nowrap">${fullCols.map((c,i) => filterHeader(c, fullKeys[i], 'px-3 py-3')).join('')}</tr>`;
 
         if (!slice.length) {
           tbody.innerHTML = `<tr><td colspan="${fullCols.length}" class="px-4 py-10 text-center text-slate-400">Tidak ada data yang cocok dengan filter saat ini.</td></tr>`;
@@ -1571,11 +1641,11 @@ function jsonResponse(obj) {
               `<td class="px-3 py-2 text-right tabular-nums text-xs whitespace-nowrap">${item?.qty ? formatNumber(item.qty) : ''}</td>`
             );
           }
-          const fulfillmentLine = Number(r.KUANTITAS) > 0 && Number(r.SELISIH_PEMENUHAN) === 0
-            ? '#FDE68A' // kuning muda: terpenuhi penuh
-            : (Number(r.SELISIH_PEMENUHAN) > 0 ? '#FBCFE8' : 'transparent'); // merah muda: masih ada selisih
+          const fulfillmentBg = Number(r.KUANTITAS) > 0 && Number(r.SELISIH_PEMENUHAN) === 0
+            ? '#FFFBCC' // seluruh baris kuning muda: pemenuhan penuh
+            : (Number(r.SELISIH_PEMENUHAN) > 0 ? '#FCE7F3' : ''); // seluruh baris merah muda: masih ada selisih
           return `
-            <tr class="hover:bg-indigo-50/40 transition-colors" style="border-left:3px solid ${fulfillmentLine}">
+            <tr class="transition-colors" style="${fulfillmentBg ? `background-color:${fulfillmentBg};` : ''}">
               <td class="px-3 py-2 whitespace-nowrap"><button data-detail-idx="${globalIdx}" class="detail-row-btn px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold cursor-pointer">Edit</button></td>
               <td class="px-3 py-2 whitespace-nowrap text-xs">${escapeHtml(r.CABANG)}</td>
               <td class="px-3 py-2 font-mono text-xs text-indigo-700 whitespace-nowrap">${escapeHtml(r.NoPesanan)}</td>
@@ -1609,17 +1679,16 @@ function jsonResponse(obj) {
           `;
         }).join('');
       } else {
-        thead.innerHTML = `
-          <tr class="bg-slate-50/90 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-            <th class="px-4 py-3.5 whitespace-nowrap">No Pesanan &amp; Tanggal</th>
-            <th class="px-4 py-3.5">Satuan Kerja &amp; Sales</th>
-            <th class="px-4 py-3.5">Produk &amp; Penyedia</th>
-            <th class="px-4 py-3.5 text-right whitespace-nowrap">Qty / Terpenuhi</th>
-            <th class="px-4 py-3.5 text-right whitespace-nowrap">Total Nilai</th>
-            <th class="px-4 py-3.5 text-center whitespace-nowrap">Deadline</th>
-            <th class="px-4 py-3.5 text-center whitespace-nowrap">Pembayaran</th>
-            <th class="px-4 py-3.5 text-center whitespace-nowrap">Aksi</th>
-          </tr>`;
+        thead.innerHTML = `<tr class="bg-slate-50/90 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+          ${filterHeader('No Pesanan & Tanggal','__compact_order','px-4 py-3.5 whitespace-nowrap')}
+          ${filterHeader('Satuan Kerja & Sales','__compact_satker','px-4 py-3.5')}
+          ${filterHeader('Produk & Penyedia','__compact_product','px-4 py-3.5')}
+          ${filterHeader('Qty / Terpenuhi','__compact_qty','px-4 py-3.5 text-right whitespace-nowrap')}
+          ${filterHeader('Total Nilai','__compact_value','px-4 py-3.5 text-right whitespace-nowrap')}
+          ${filterHeader('Deadline','Deadline','px-4 py-3.5 text-center whitespace-nowrap')}
+          ${filterHeader('Pembayaran','Status_Pembayaran','px-4 py-3.5 text-center whitespace-nowrap')}
+          ${filterHeader('Aksi','__aksi','px-4 py-3.5 text-center whitespace-nowrap')}
+        </tr>`;
 
         if (!slice.length) {
           tbody.innerHTML = `<tr><td colspan="8" class="px-4 py-10 text-center text-slate-400">Tidak ada data yang cocok dengan filter saat ini.</td></tr>`;
@@ -1639,11 +1708,11 @@ function jsonResponse(obj) {
               ? `<span class="px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 font-semibold text-[11px] tabular-nums">${r.Deadline}</span>`
               : `<span class="text-slate-600 text-xs tabular-nums">${r.Deadline}</span>`);
 
-          const fulfillmentLine = Number(r.KUANTITAS) > 0 && Number(r.SELISIH_PEMENUHAN) === 0
-            ? '#FDE68A' // kuning muda: terpenuhi penuh
-            : (Number(r.SELISIH_PEMENUHAN) > 0 ? '#FBCFE8' : 'transparent'); // merah muda: masih ada selisih
+          const fulfillmentBg = Number(r.KUANTITAS) > 0 && Number(r.SELISIH_PEMENUHAN) === 0
+            ? '#FFFBCC' // seluruh baris kuning muda: pemenuhan penuh
+            : (Number(r.SELISIH_PEMENUHAN) > 0 ? '#FCE7F3' : ''); // seluruh baris merah muda: masih ada selisih
           return `
-            <tr class="hover:bg-indigo-50/40 transition-colors" style="border-left:3px solid ${fulfillmentLine}">
+            <tr class="transition-colors" style="${fulfillmentBg ? `background-color:${fulfillmentBg};` : ''}">
               <td class="px-4 py-3 align-top">
                 <div class="font-mono text-xs font-semibold text-indigo-700 break-all max-w-[190px]">${escapeHtml(r.NoPesanan || '-')}</div>
                 <div class="text-[11px] text-slate-400 mt-0.5">${escapeHtml(r.TANGGAL_ID_PAKET || '-')}</div>
@@ -2465,6 +2534,13 @@ function jsonResponse(obj) {
         setupAutoRefresh();
       });
 
+      // Excel-style column filter dropdowns
+      document.getElementById('monitoringTableHead').addEventListener('click', e => {
+        const btn = e.target.closest('.column-filter-btn');
+        if (btn) { e.stopPropagation(); openColumnFilter(btn.dataset.filterKey, btn); }
+      });
+      document.addEventListener('click', e => { if (!e.target.closest('#excelColumnFilter') && !e.target.closest('.column-filter-btn')) closeColumnFilter(); });
+
       // Filters & pagination
       ['searchInput', 'filterFulfillment', 'filterPayment', 'filterSales'].forEach(id => {
         document.getElementById(id).addEventListener('input', applyFilters);
@@ -2475,6 +2551,8 @@ function jsonResponse(obj) {
         document.getElementById('filterFulfillment').value = 'all';
         document.getElementById('filterPayment').value = 'all';
         document.getElementById('filterSales').value = 'all';
+        state.columnFilters = {};
+        closeColumnFilter();
         applyFilters();
       });
       document.getElementById('pageSizeSelect').addEventListener('change', e => {
@@ -2523,117 +2601,4 @@ function jsonResponse(obj) {
         state.tableColMode = 'full';
         document.getElementById('colModeFullBtn').className = 'px-2.5 py-1 rounded-md text-xs font-semibold bg-white text-indigo-700 shadow-2xs cursor-pointer';
         document.getElementById('colModeCompactBtn').className = 'px-2.5 py-1 rounded-md text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer';
-        renderTable();
-      });
-
-      // Cek ID Paket
-      document.getElementById('runCekBtn').addEventListener('click', runCekPaket);
-      document.getElementById('clearCekBtn').addEventListener('click', () => {
-        document.getElementById('cekInputArea').value = '';
-        document.getElementById('cekResultsCard').classList.add('hidden');
-        document.getElementById('cekSummaryPills').innerHTML = '';
-      });
-      document.getElementById('cekSampleBtn').addEventListener('click', () => {
-        document.getElementById('cekInputArea').value = "EP-01K76EYKE46RPCXV7GE89FN11W\nEP-01K8ARA0R39HKN4NFGK5BY5758\nEP-01M921TNBKA1CN0PHWBAWYZY10";
-      });
-      document.getElementById('exportCekBtn').addEventListener('click', () => {
-        downloadCsv('hasil-cek-id-paket.csv', ['ID Paket', 'Status', 'Satuan Kerja', 'Jumlah Item', 'Status Pembayaran'],
-          state.lastCekResults.map(r => [r.id, r.status, r.satker, r.itemCount, r.payment]));
-      });
-
-      // Ekstraktor Inaproc
-      document.getElementById('runExtractBtn').addEventListener('click', runInaprocExtraction);
-      document.getElementById('clearExtractBtn').addEventListener('click', () => {
-        document.getElementById('inaprocPasteArea').value = '';
-        extractedRows = [];
-        document.getElementById('extractPreviewCard').classList.add('hidden');
-        document.getElementById('extractStatusBadge').textContent = '';
-      });
-      document.getElementById('extractSampleBtn').addEventListener('click', () => {
-        document.getElementById('inaprocPasteArea').value = `Detail Pesanan\nNomor Pesanan\nEP-01M982H1VHAH17DCCQCPZMG31N\nTanggal Pesanan\n08 Des 2026, 10:19 WIB\nRingkasan Pesanan\nBarangPDNCLONIDINE HYDROCHLORlDE - Clonidine Hydrochloride 0,15 mg Tablet\n7.000,00 Pcs (700.000,00 gr)\nGolongan PPN 12%\nHarga Kota Adm. Jakarta Utara\nRp131,00\n7.000,00\nPengiriman 1\nPermintaan Tiba\n:\nKamis, 31 Des 2026 - Kamis, 31 Des 2026\nInformasi Pembeli\nPejabat Pengadaan (PP)\nSatuan Kerja\n1.02.0.00.0.00.01.0057 - RUMAH SAKIT UMUM DAERAH KOJA\nNama Instansi\nProvinsi DKI Jakarta\nInformasi Penyedia\nPT. Kimia Farma Trading & DIstribution Jakarta 2\nKemitraan dari PERUSAHAAN PERSEROAN (PERSERO) PT KIMIA FARMA`;
-        showToast('Contoh teks Inaproc dimuat. Klik Ekstrak Data!', 'info');
-      });
-      document.getElementById('saveExtractedToSheetBtn').addEventListener('click', saveExtractedToSheets);
-      document.getElementById('copyExtractTsvBtn').addEventListener('click', () => {
-        const tsv = extractedRows.map(r => EXTRACT_HEADERS.map(h => r[h] ?? '').join('\t')).join('\n');
-        fallbackCopy(tsv);
-      });
-      document.getElementById('copyExtractMdBtn').addEventListener('click', () => {
-        const md = '| ' + EXTRACT_HEADERS.join(' | ') + ' |\n| ' + EXTRACT_HEADERS.map(() => '---').join(' | ') + ' |\n' +
-          extractedRows.map(r => '| ' + EXTRACT_HEADERS.map(h => r[h] ?? '').join(' | ') + ' |').join('\n');
-        fallbackCopy(md);
-      });
-
-      // Settings
-      document.getElementById('testGasBtn').addEventListener('click', async () => {
-        const url = document.getElementById('cfgAppsScriptUrl').value.trim();
-        const box = document.getElementById('gasTestResult');
-        if (!url || !url.startsWith('https://')) {
-          box.className = 'text-xs rounded-xl px-3.5 py-2.5 border bg-rose-50 border-rose-200 text-rose-800';
-          box.textContent = 'Masukkan URL Web App Apps Script yang valid terlebih dahulu.';
-          box.classList.remove('hidden');
-          return;
-        }
-        box.className = 'text-xs rounded-xl px-3.5 py-2.5 border bg-slate-50 border-slate-200 text-slate-700';
-        box.textContent = 'Menguji koneksi ke Apps Script...';
-        box.classList.remove('hidden');
-        try {
-          const r = await fetch(`${url}?action=listSheets`);
-          const txt = await r.text();
-          const j = JSON.parse(txt);
-          if (j.ok) {
-            box.className = 'text-xs rounded-xl px-3.5 py-2.5 border bg-emerald-50 border-emerald-200 text-emerald-800';
-            box.textContent = `Terhubung! Versi Code.gs: ${j.version || 1}. Ditemukan ${j.sheets?.length || 0} sheet (${(j.sheets || []).join(', ')}).` +
-              (!j.version || j.version < 3 ? ' (Peringatan: Versi lama terdeteksi, harap Deploy ulang sebagai New version!)' : '');
-          } else {
-            throw new Error(j.error || 'Respons tidak valid');
-          }
-        } catch (err) {
-          box.className = 'text-xs rounded-xl px-3.5 py-2.5 border bg-rose-50 border-rose-200 text-rose-800';
-          box.textContent = `Gagal terhubung (${err.message}). Cek di Google Apps Script: Deploy -> Manage deployments -> Execute as: Me & Who has access: Anyone.`;
-        }
-      });
-
-      document.getElementById('saveSettingsBtn').addEventListener('click', () => {
-        state.spreadsheetId = document.getElementById('cfgSpreadsheetId').value.trim() || DEFAULT_SPREADSHEET_ID;
-        state.appsScriptUrl = document.getElementById('cfgAppsScriptUrl').value.trim();
-        document.getElementById('openSheetLink').href = `https://docs.google.com/spreadsheets/d/${state.spreadsheetId}/edit`;
-        saveSettings();
-        syncDatabase(false);
-      });
-      document.getElementById('resetSettingsBtn').addEventListener('click', () => {
-        state.spreadsheetId = DEFAULT_SPREADSHEET_ID;
-        state.appsScriptUrl = DEFAULT_APPS_SCRIPT_URL;
-        state.sheets = [...DEFAULT_SHEETS];
-        state.activeSheet = "V6'2026";
-        document.getElementById('cfgSpreadsheetId').value = state.spreadsheetId;
-        document.getElementById('cfgAppsScriptUrl').value = DEFAULT_APPS_SCRIPT_URL;
-        saveSettings();
-        renderSheetSelector();
-        syncDatabase(false);
-      });
-      document.getElementById('copyGasBtn').addEventListener('click', () => {
-        const text = GAS_TEMPLATE;
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(text).then(() => showToast('Kode Apps Script disalin!', 'success')).catch(() => fallbackCopy(text));
-        } else {
-          fallbackCopy(text);
-        }
-      });
-
-      function fallbackCopy(text) {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        ta.remove();
-        showToast('Kode Apps Script disalin!', 'success');
-      }
-
-      setupAutoRefresh();
-      syncDatabase(true);
-    });
-  </script>
-</body>
-</html>
+        
