@@ -1198,7 +1198,7 @@ function jsonResponse(obj) {
           const res = await fetch(gvizUrl);
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const text = await res.text();
-          const jsonStr = text.replace(/^[\\s\\S]*?setResponse\\(/, '').replace(/\\);\\s*$/, '');
+          const jsonStr = text.replace(/^[\s\S]*?setResponse\(/, '').replace(/\);\s*$/, '');
           const gviz = JSON.parse(jsonStr);
           if (gviz.status === 'error') throw new Error(gviz.errors?.[0]?.detailed_message || 'Sheet private');
 
